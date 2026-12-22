@@ -1,0 +1,18 @@
+@import '@astryxdesign/core/reset.css';
+@import '@astryxdesign/core/astryx.css';
+
+:where(html) {
+  color-scheme: dark;
+}
+
+/* The page itself sits on the theme's body color (snowy night). */
+:where(body) {
+  background-color: var(--color-background-body);
+  color: var(--color-text-primary);
+}
+
+/* Korean wraps between words, not inside them. */
+:where(body) {
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
