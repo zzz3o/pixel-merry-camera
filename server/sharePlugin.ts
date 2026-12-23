@@ -243,6 +243,10 @@ export function sharePlugin(options: ShareOptions = {}): Plugin {
   };
 
   const announce = (protocol: string, port: number | undefined, log: (msg: string) => void) => {
+    if (options.tunnel && port) {
+      log(`\n  🎄 이 노트북에서 열기: ${protocol}://localhost:${port}\n`);
+      return;
+    }
     const ip = lanAddresses()[0];
     if (!ip || !port) return;
     log(`\n  🎄 태블릿에서 열기: ${protocol}://${ip}:${port}\n`);
