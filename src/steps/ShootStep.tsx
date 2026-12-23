@@ -55,7 +55,7 @@ export function ShootStep({
   onDone: () => void;
   onBack: () => void;
 }) {
-  const [mode, setMode] = useState<CameraMode>('pixel');
+  const [mode, setMode] = useState<CameraMode>('deco');
   const [frame, setFrame] = useState<FrameId>('lights');
   const [filter, setFilter] = useState<FilterId>('eight');
   const [pixelSize, setPixelSize] = useState(8);
