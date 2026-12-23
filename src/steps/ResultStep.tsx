@@ -33,7 +33,7 @@ const IS_STATIC = import.meta.env.VITE_STATIC === '1';
 type ShareState =
   | {kind: 'idle'}
   | {kind: 'uploading'}
-  | {kind: 'ready'; url: string; qr: string; others: string[]}
+  | {kind: 'ready'; url: string; qr: string; others: string[]; isPublic: boolean}
   | {kind: 'error'; message: string};
 
 function stamp() {
@@ -120,17 +120,24 @@ export function ResultStep({
         headers: {'Content-Type': 'image/png'},
         body: blob,
       });
-      const data = (await res.json()) as {path?: string; lanUrls?: string[]; error?: string};
+      const data = (await res.json()) as {
+        path?: string;
+        publicUrl?: string | null;
+        lanUrls?: string[];
+        error?: string;
+      };
       if (!res.ok || !data.path) throw new Error(data.error ?? '업로드에 실패했어요.');
       const lan = data.lanUrls ?? [];
-      const url = lan[0] ?? new URL(data.path, window.location.origin).href;
+      // A public tunnel URL opens from any network; LAN URLs need the same Wi-Fi.
+      const isPublic = !!data.publicUrl;
+      const url = data.publicUrl ?? lan[0] ?? new URL(data.path, window.location.origin).href;
       const qr = await QRCode.toDataURL(url, {
         margin: 2,
         scale: 8,
         errorCorrectionLevel: 'M',
         color: {dark: '#0c1f17', light: '#fbf6ea'},
       });
-      setShare({kind: 'ready', url, qr, others: lan.slice(1)});
+      setShare({kind: 'ready', url, qr, others: isPublic ? [] : lan.slice(1), isPublic});
     } catch (err) {
       setShare({
         kind: 'error',
@@ -253,7 +260,14 @@ export function ResultStep({
               </VStack>
             </Card>
           )}
-          {share.kind === 'ready' && (
+          {share.kind === 'ready' && share.isPublic && (
+            <Banner
+              status="success"
+              title="어떤 네트워크에서든 열려요"
+              description="휴대폰이 LTE/5G여도 괜찮아요. 이 컴퓨터와 서버가 켜져 있는 동안 열려요. 열린 페이지에서 ‘사진 저장하기’를 누르거나 사진을 길게 눌러 저장해요."
+            />
+          )}
+          {share.kind === 'ready' && !share.isPublic && (
             <Banner
               status={isLocalhostOnly ? 'warning' : 'info'}
               title={isLocalhostOnly ? '이 컴퓨터의 네트워크 주소를 찾지 못했어요' : '휴대폰과 컴퓨터가 같은 Wi-Fi여야 해요'}

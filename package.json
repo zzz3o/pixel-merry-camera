@@ -9,7 +9,8 @@
     "lint": "oxlint",
     "preview": "vite preview",
     "tablet": "tsc -b && vite build && vite preview --mode tablet",
-    "build:pages": "tsc -b && vite build"
+    "build:pages": "tsc -b && vite build",
+    "booth": "tsc -b && vite build && vite preview --mode booth"
   },
   "dependencies": {
     "@astryxdesign/cli": "^0.7.31",

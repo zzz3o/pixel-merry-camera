@@ -3,8 +3,12 @@
 // The finished collage is POSTed to this machine's own dev/preview server and
 // saved in ./shared. A phone on the same Wi-Fi scans a QR code pointing at
 // http://<this PC's LAN address>:<port>/s/<id> and gets a small save page.
-// Nothing leaves the local network.
+//
+// Booth mode (`tunnel: true`) also opens a Cloudflare quick tunnel to the
+// read-only save server, so the QR code works from any network (LTE/5G too).
+// Only the /s/<id> pages are reachable through it; uploads stay on this PC.
 
+import {spawn, type ChildProcess} from 'node:child_process';
 import {randomBytes} from 'node:crypto';
 import {existsSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import {createServer, type IncomingMessage, type Server, type ServerResponse} from 'node:http';
@@ -96,8 +100,10 @@ function savePage(id: string) {
 
 /** Where the phone should open a saved collage. */
 type SaveOrigin = () => {protocol: 'http' | 'https'; port: number | undefined};
+/** Public tunnel base URL once it is up, e.g. https://a-b-c.trycloudflare.com */
+type PublicBase = () => string | null;
 
-function middleware(getOrigin: SaveOrigin): Connect.NextHandleFunction {
+function middleware(getOrigin: SaveOrigin, getPublic: PublicBase = () => null): Connect.NextHandleFunction {
   return (req, res, next) => {
     const url = new URL(req.url ?? '/', 'http://local');
 
@@ -116,9 +122,11 @@ function middleware(getOrigin: SaveOrigin): Connect.NextHandleFunction {
           writeFileSync(join(DIR, `${id}.png`), buf);
           const {protocol, port} = getOrigin();
           const hosts = lanAddresses();
+          const base = getPublic();
           json(res, 200, {
             id,
             path: `/s/${id}`,
+            publicUrl: base ? `${base}/s/${id}` : null,
             lanUrls: port ? hosts.map(h => `${protocol}://${h}:${port}/s/${id}`) : [],
           });
         })
@@ -160,14 +168,63 @@ export interface ShareOptions {
    * this plain-HTTP port instead; it only answers /s/<id> routes.
    */
   savePort?: number;
+  /**
+   * Expose the save server (savePort) through a Cloudflare quick tunnel so
+   * phones on any network can open the QR link. Needs `cloudflared`: on PATH,
+   * at ./tools/cloudflared.exe, or named by the CLOUDFLARED env variable.
+   */
+  tunnel?: boolean;
+}
+
+const TUNNEL_URL = /https:\/\/[a-z0-9]+(?:-[a-z0-9]+)+\.trycloudflare\.com/;
+
+function cloudflaredBin() {
+  if (process.env.CLOUDFLARED) return process.env.CLOUDFLARED;
+  const local = join(process.cwd(), 'tools', process.platform === 'win32' ? 'cloudflared.exe' : 'cloudflared');
+  return existsSync(local) ? local : 'cloudflared';
 }
 
 export function sharePlugin(options: ShareOptions = {}): Plugin {
   let saveServer: Server | null = null;
+  let tunnel: ChildProcess | null = null;
+  let publicBase: string | null = null;
+  const getPublic = () => publicBase;
+
+  const startTunnel = (log: (msg: string) => void) => {
+    if (!options.tunnel || !options.savePort || tunnel) return;
+    const child = spawn(cloudflaredBin(), ['tunnel', '--no-autoupdate', '--url', `http://127.0.0.1:${options.savePort}`], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    tunnel = child;
+    const onOutput = (chunk: Buffer) => {
+      if (publicBase) return;
+      const m = TUNNEL_URL.exec(chunk.toString());
+      if (!m) return;
+      publicBase = m[0];
+      log(`\n  🌐 QR 저장 페이지 공개 주소: ${publicBase}  (어떤 네트워크에서든 열려요)\n`);
+    };
+    child.stdout?.on('data', onOutput);
+    child.stderr?.on('data', onOutput);
+    child.on('error', err => {
+      tunnel = null;
+      log(
+        (err as NodeJS.ErrnoException).code === 'ENOENT'
+          ? '  cloudflared를 찾지 못해서 QR은 같은 Wi-Fi에서만 열려요. (tools/cloudflared.exe 에 두거나 설치해 주세요)'
+          : `  공개 터널을 열지 못했어요: ${err.message}`,
+      );
+    });
+    child.on('exit', () => {
+      if (tunnel === child) tunnel = null;
+      if (publicBase) log('  공개 터널이 닫혔어요. 이제 QR은 같은 Wi-Fi에서만 열려요.');
+      publicBase = null;
+    });
+    process.once('exit', () => child.kill());
+  };
 
   const startSaveServer = (log: (msg: string) => void) => {
     if (!options.savePort || saveServer) return;
-    const handle = middleware(() => ({protocol: 'http', port: options.savePort}));
+    const handle = middleware(() => ({protocol: 'http', port: options.savePort}), getPublic);
     saveServer = createServer((req, res) => {
       const path = new URL(req.url ?? '/', 'http://local').pathname;
       // Only the read-only save pages are reachable here; no uploads.
@@ -182,7 +239,7 @@ export function sharePlugin(options: ShareOptions = {}): Plugin {
       });
     });
     saveServer.on('error', err => log(`  사진 저장 서버를 켜지 못했어요 (포트 ${options.savePort}): ${err.message}`));
-    saveServer.listen(options.savePort, '0.0.0.0');
+    saveServer.listen(options.savePort, '0.0.0.0', () => startTunnel(log));
   };
 
   const announce = (protocol: string, port: number | undefined, log: (msg: string) => void) => {
@@ -197,20 +254,26 @@ export function sharePlugin(options: ShareOptions = {}): Plugin {
   return {
     name: 'pixel-camera-share',
     configureServer(server) {
-      server.middlewares.use(middleware(() => origin(!!server.config.server.https, server.config.server.port)));
+      server.middlewares.use(middleware(() => origin(!!server.config.server.https, server.config.server.port), getPublic));
       startSaveServer(msg => server.config.logger.info(msg));
       server.httpServer?.once('listening', () =>
         announce(server.config.server.https ? 'https' : 'http', server.config.server.port, msg => server.config.logger.info(msg)),
       );
-      server.httpServer?.once('close', () => saveServer?.close());
+      server.httpServer?.once('close', () => {
+        saveServer?.close();
+        tunnel?.kill();
+      });
     },
     configurePreviewServer(server) {
-      server.middlewares.use(middleware(() => origin(!!server.config.preview.https, server.config.preview.port)));
+      server.middlewares.use(middleware(() => origin(!!server.config.preview.https, server.config.preview.port), getPublic));
       startSaveServer(msg => server.config.logger.info(msg));
       server.httpServer?.once('listening', () =>
         announce(server.config.preview.https ? 'https' : 'http', server.config.preview.port, msg => server.config.logger.info(msg)),
       );
-      server.httpServer?.once('close', () => saveServer?.close());
+      server.httpServer?.once('close', () => {
+        saveServer?.close();
+        tunnel?.kill();
+      });
     },
   };
 }

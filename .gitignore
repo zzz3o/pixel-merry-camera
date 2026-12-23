@@ -28,3 +28,6 @@ shared
 
 # Local agent/preview config
 .claude/
+
+# Local cloudflared binary for booth mode
+tools/

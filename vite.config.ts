@@ -9,16 +9,20 @@ import { sharePlugin } from './server/sharePlugin.ts'
 //                     same Wi-Fi (camera needs HTTPS off localhost). The phone
 //                     save pages from the QR code stay on plain http :5179 so
 //                     phones don't hit a certificate warning.
+//   npm run booth   → tablet mode plus a public Cloudflare quick tunnel for the
+//                     QR save pages, so phones can save from any network.
 //   npm run build:pages → static build for GitHub Pages (no share server;
 //                     VITE_STATIC=1 swaps QR saving for on-device saving).
 export default defineConfig(({ mode }) => {
-  const isTablet = mode === 'tablet'
+  const isBooth = mode === 'booth'
+  const isTablet = mode === 'tablet' || isBooth
+  const savePort = Number(process.env.SAVE_PORT) || 5179
   return {
     base: process.env.PAGES_BASE ?? '/',
     plugins: [
       react(),
       ...(isTablet ? [basicSsl({ name: 'pixel-merry-camera' })] : []),
-      sharePlugin(isTablet ? { savePort: 5179 } : {}),
+      sharePlugin(isTablet ? { savePort, tunnel: isBooth } : {}),
     ],
     server: { host: true, port: 5178, strictPort: true },
     preview: { host: true, port: isTablet ? 5443 : 5178, strictPort: true },
